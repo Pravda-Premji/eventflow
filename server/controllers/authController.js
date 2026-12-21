@@ -1,4 +1,5 @@
 const crypto = require("crypto");
+const jwt = require("jsonwebtoken");
 
 const User = require("../models/User");
 const VerificationToken = require("../models/VerificationToken");
@@ -7,7 +8,7 @@ const { sendVerificationEmail } = require("../services/emailService");
 // Register a new user
 const registerUser = async (req, res) => {
     try {
-        const { name, password } = req.body;
+        const { name, password } = req.body || {};
 
         // Validate name
         if (typeof name !== "string" || !name.trim()) {
@@ -18,7 +19,7 @@ const registerUser = async (req, res) => {
         }
 
         // Validate email
-        if (typeof req.body.email !== "string") {
+        if (typeof req.body?.email !== "string") {
             return res.status(400).json({
                 success: false,
                 message: "Please provide a valid email address."
@@ -175,7 +176,134 @@ const verifyEmail = async (req, res) => {
 };
 
 
+// Login an existing user
+const loginUser = async (req, res) => {
+    try {
+        const { email, password } = req.body || {};
+
+        // Validate email
+        if (typeof email !== "string") {
+            return res.status(400).json({
+                success: false,
+                message: "Please provide a valid email address."
+            });
+        }
+
+        const normalizedEmail = email.trim().toLowerCase();
+
+        if (!normalizedEmail || typeof password !== "string" || !password) {
+            return res.status(400).json({
+                success: false,
+                message: "Please provide email and password."
+            });
+        }
+
+        // Find user and explicitly include password
+        const user = await User.findOne({
+            email: normalizedEmail
+        }).select("+password");
+
+        if (!user) {
+            return res.status(401).json({
+                success: false,
+                message: "Invalid email or password."
+            });
+        }
+
+        // Check account status
+        if (!user.isActive) {
+            return res.status(403).json({
+                success: false,
+                message: "Your account is inactive."
+            });
+        }
+
+        // Check email verification
+        if (!user.emailVerified) {
+            return res.status(403).json({
+                success: false,
+                message: "Please verify your email before logging in."
+            });
+        }
+
+        // Compare entered password with stored hash
+        const isPasswordCorrect =
+            await user.comparePassword(password);
+
+        if (!isPasswordCorrect) {
+            return res.status(401).json({
+                success: false,
+                message: "Invalid email or password."
+            });
+        }
+
+        // Check JWT secret configuration
+        if (!process.env.JWT_SECRET) {
+            throw new Error("JWT_SECRET is not configured.");
+        }
+
+        // Generate JWT
+        const token = jwt.sign(
+            { userId: user._id },
+            process.env.JWT_SECRET,
+            { expiresIn: process.env.JWT_EXPIRES_IN || "1d" }
+        );
+
+        // Store JWT in HTTP-only cookie
+        res.cookie("token", token, {
+            httpOnly: true,
+            secure: process.env.NODE_ENV === "production",
+            sameSite: "lax",
+            maxAge: 24 * 60 * 60 * 1000
+        });
+
+        return res.status(200).json({
+            success: true,
+            message: "Login successful.",
+            user: {
+                id: user._id,
+                name: user.name,
+                email: user.email
+            }
+        });
+
+    } catch (error) {
+        console.error("Login error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Server error during login."
+        });
+    }
+};
+
+// Logout user
+const logoutUser = async (req, res) => {
+    try {
+        res.clearCookie("token", {
+            httpOnly: true,
+            secure: process.env.NODE_ENV === "production",
+            sameSite: "lax",
+            path: "/"
+        });
+
+        return res.status(200).json({
+            success: true,
+            message: "Logout successful."
+        });
+
+    } catch (error) {
+        console.error("Logout error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Server error during logout."
+        });
+    }
+};
 module.exports = {
     registerUser,
-    verifyEmail
+    verifyEmail,
+    loginUser,
+    logoutUser
 };
